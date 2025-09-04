@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PROV-JSONLD Viewer</title>
+  <link href="https://cdn.jsdelivr.net/npm/vuetify@3.3.10/dist/vuetify.min.css" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/vue@3.2.47/dist/vue.global.prod.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/vuetify@3.3.10/dist/vuetify.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/codemirror/lib/codemirror.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/codemirror/mode/javascript/javascript.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/codemirror/addon/lint/lint.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/codemirror/addon/lint/json-lint.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsonlint-mod/dist/jsonlint.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/cytoscape/dist/cytoscape.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/elkjs/lib/elk.bundled.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/cytoscape-elk/cytoscape-elk.min.js"></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror/lib/codemirror.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror/addon/lint/lint.css" />
+  <style>
+    html, body, #app { height: 100%; margin: 0; padding: 0; font-family: 'Arial', sans-serif; }
+    #cy { background: #fff; flex: 1; min-height: 0; }
+    .CodeMirror { flex: 1; min-height: 0; border: 1px solid #ccc; border-radius: 8px; }
+    .v-container.fill-height { height: 100vh; overflow: hidden; }
+    .v-row { height: 100%; overflow: hidden; }
+    .CodeMirror, #cy { height: 100%; overflow: auto; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <v-app>
+      <v-container fluid class="fill-height d-flex align-stretch">
+        <v-row class="fill-height d-flex">
+          <v-col cols="6" class="d-flex flex-column fill-height">
+            <h3>PROV-JSONLD Editor</h3>
+            <textarea id="editor"></textarea>
+          </v-col>
+          <v-col cols="6" class="d-flex flex-column fill-height">
+            <h3>Graph Visualization</h3>
+            <v-tabs v-model="selectedIndex" show-arrows>
+              <v-tab v-for="(entry, index) in jsonList" :key="index">{{ entry.label || `Sample ${index+1}` }}</v-tab>
+            </v-tabs>
+            <div id="cy"></div>
+          </v-col>
+        </v-row>
+
+        <!-- Edit Dialog -->
+        <v-dialog v-model="editDialog" max-width="500">
+          <v-card>
+            <v-card-title>Node Edit</v-card-title>
+            <v-card-text>
+              <v-text-field label="Label" v-model="editLabel"></v-text-field>
+              <v-divider class="my-2"></v-divider>
+              <div v-for="(val, key) in editMeta" :key="key">
+                <v-text-field :label="key.replace('matprov:', '')" v-model="editMeta[key]"></v-text-field>
+              </div>
+            </v-card-text>
+            <v-card-actions>
+              <v-spacer></v-spacer>
+              <v-btn text @click="editDialog = false">Cancel</v-btn>
+              <v-btn color="primary" @click="saveNodeEdit">Save</v-btn>
+            </v-card-actions>
+          </v-card>
+        </v-dialog>
+
+      </v-container>
+    </v-app>
+  </div>
+
+  <script>
+    cytoscape.use(cytoscapeElk);
+    const { createApp } = Vue;
+
+    const app = createApp({
+      data() {
+        return {
+          jsonRaw: '[]',
+          jsonList: [],
+          selectedIndex: 0,
+          cy: null,
+          editor: null,
+          editDialog: false,
+          editNode: null,
+          editLabel: '',
+          editMeta: {}
+        };
+      },
+      mounted() {
+        this.editor = CodeMirror.fromTextArea(document.getElementById("editor"), {
+          mode: { name: "javascript", json: true },
+          lineNumbers: true,
+          theme: "material-darker",
+          gutters: ["CodeMirror-lint-markers"],
+          lint: true
+        });
+
+        this.editor.on("change", () => {
+          try {
+            this.jsonRaw = this.editor.getValue();
+            let parsed = JSON.parse(this.jsonRaw);
+            if (!Array.isArray(parsed)) {
+              parsed = [{ label: parsed.label || 'Sample', "@graph": parsed["@graph"] || [] }];
+            }
+            this.jsonList = parsed;
+            this.updateGraph();
+          } catch (e) {
+            console.error("Invalid JSON");
+          }
+        });
+
+        this.cy = cytoscape({
+          container: document.getElementById("cy"),
+          elements: [],
+          style: [
+            { selector: "node", style: {
+              "label": "data(label)", "text-valign": "center", "text-halign": "center",
+              "font-size": "14px", "padding": "12px", "color": "#000000",
+              "text-wrap": "wrap", "text-max-width": 100,
+              "width": "label", "height": "label"
+            }},
+            { selector: "node[type='Material']", style: {
+              "shape": "roundrectangle", "background-color": "#8ECAE6", "border-width": 0, "border-color": "#1976D2"
+            }},
+            { selector: "node[type='Tool']", style: {
+              "shape": "diamond", "background-color": "#F4A361", "border-width": 0, "border-color": "#FFA000", "color": "#000"
+            }},
+            { selector: "node[type='Agent']", style: {
+              "shape": "hexagon", "background-color": "#9C27B0", "border-width": 0, "border-color": "#7B1FA2"
+            }},
+            { selector: "node[type='Activity']", style: {
+              "shape": "ellipse", "background-color": "#91BF6D", "border-width": 0, "border-color": "#388E3C"
+            }},
+            { selector: "node[type='Matprov']", style: {
+              "shape": "roundrectangle", "background-color": "#DDDDDD", "border-color": "#90A4AE",
+              "border-width": 0, "font-size": "12px", "color": "#000000",
+              "padding": "6px", "text-wrap": "wrap", "text-max-width": 160,
+              "width": "label", "height": "label", "text-valign": "center", "text-halign": "center"
+            }},
+            { selector: "edge", style: {
+              "width": 2, "line-color": "#000000", "target-arrow-color": "#000000",
+              "target-arrow-shape": "triangle", "curve-style": "bezier"
+            }},
+            { selector: "edge[noArrow]", style: {
+              "target-arrow-shape": "none", "line-style": "dotted", "line-color": "#B0BEC5", "line-dash-pattern": [4, 4]
+            }}
+          ],
+          layout: {
+            name: "elk",
+            elk: {
+              algorithm: "layered",
+              'elk.direction': "DOWN",
+              nodePlacementStrategy: "NETWORK_SIMPLEX"
+            }
+          }
+        });
+
+        this.cy.on('tap', 'node', (event) => {
+          const node = event.target;
+          const baseId = node.id();
+          const currentGraph = this.jsonList[this.selectedIndex]["@graph"];
+          const target = currentGraph.find(e => e["@id"] === baseId);
+          if (!target) return;
+
+          this.editNode = target;
+          this.editLabel = target.label?.[0]?.["@value"] || '';
+          this.editMeta = Object.fromEntries(
+            Object.entries(target)
+              .filter(([k]) => k.startsWith("matprov:"))
+              .map(([k, v]) => [k, v[0]["@value"]])
+          );
+          this.editDialog = true;
+        });
+      },
+      methods: {
+        updateGraph() {
+          let elements = [];
+          const current = this.jsonList[this.selectedIndex];
+          if (current && current["@graph"]) {
+            const graph = current["@graph"];
+            graph.forEach(item => {
+              const baseId = item["@id"];
+              if (!baseId) return;
+              const label = item.label?.[0]?.["@value"] || baseId;
+              let nodeType = item["@type"];
+              if (nodeType === "Entity") {
+                const subtype = item.type?.[0]?.["@value"];
+                if (subtype === "tool") nodeType = "Tool";
+                else if (subtype === "material") nodeType = "Material";
+              }
+
+              elements.push({ data: { id: baseId, label, type: nodeType } });
+
+              const metaEntries = Object.entries(item)
+                .filter(([key, val]) => key.startsWith("matprov:") && Array.isArray(val));
+              if (metaEntries.length > 0) {
+                const metaId = `${baseId}_meta`;
+                const metaLabel = metaEntries.map(([k, v]) => `${k.replace("matprov:", "")}: ${v[0]["@value"]}`).join("\n");
+                elements.push({ data: { id: metaId, label: metaLabel, type: "Matprov" } });
+                elements.push({ data: { source: baseId, target: metaId, noArrow: true } });
+              }
+            });
+
+            graph.forEach(item => {
+              if (item["@type"] === "Usage") {
+                elements.push({ data: { source: item.entity, target: item.activity } });
+              }
+              if (item["@type"] === "Generation") {
+                elements.push({ data: { source: item.activity, target: item.entity } });
+              }
+              if (item["@type"] === "Association") {
+                elements.push({ data: { source: item.agent, target: item.activity, label: "Association" } });
+              }
+            });
+          }
+          this.cy.elements().remove();
+          this.cy.add(elements);
+          this.cy.layout({
+            name: "elk",
+            elk: {
+              algorithm: "layered",
+              'elk.direction': "DOWN",
+              nodePlacementStrategy: "NETWORK_SIMPLEX"
+            }
+          }).run();
+        },
+        saveNodeEdit() {
+          if (!this.editNode) return;
+
+          if (Array.isArray(this.editNode.label) && this.editNode.label.length > 0) {
+            this.editNode.label[0]["@value"] = this.editLabel;
+          } else {
+            this.editNode.label = [{ "@value": this.editLabel }];
+          }
+
+          for (const [k, v] of Object.entries(this.editMeta)) {
+            if (Array.isArray(this.editNode[k]) && this.editNode[k].length > 0) {
+              this.editNode[k][0]["@value"] = v;
+            } else {
+              this.editNode[k] = [{ "@value": v }];
+            }
+          }
+
+          this.editDialog = false;
+          this.updateGraph();
+          this.jsonRaw = JSON.stringify(this.jsonList, null, 2);
+          this.editor.setValue(this.jsonRaw);
+        }
+      },
+      watch: {
+        selectedIndex() {
+          this.updateGraph();
+        }
+      }
+    });
+
+    app.use(Vuetify.createVuetify());
+    app.mount('#app');
+  </script>
+</body>
+</html>
